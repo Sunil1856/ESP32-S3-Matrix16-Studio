@@ -1,0 +1,17 @@
+# Local WiFi secrets
+secrets.h
+
+# Build outputs
+build/
+*.bin
+*.elf
+*.map
+*.o
+*.d
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+.vscode/
