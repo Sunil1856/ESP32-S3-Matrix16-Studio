@@ -128,7 +128,8 @@ struct StudioState {
   bool     autoCycle  = false;
   uint8_t  moodStyle  = 1;
   uint8_t  musicStyle = 0;
-  uint8_t  infoStyle  = 0;    // 0=Carousel, 1=Clock, 2=Dual T+H, 3=Big T/H
+  uint8_t  infoStyle  = 0;    // 0=Carousel, 1=Clock, 2=Dual T+H, 3=Big T/H, 4=Breathing Heart
+  uint8_t  heartSpeed = 50;   // 10..100 for Clock Retro Pixel Step breathing heart
   bool     clock24h   = false;
   uint32_t colA       = 0xFF7B00;
   uint32_t colB       = 0x6E00FF;
@@ -287,6 +288,7 @@ String buildStateJson(bool savedFlag = false) {
   j += ",\"moodStyle\":" + String(st.moodStyle);
   j += ",\"musicStyle\":" + String(st.musicStyle);
   j += ",\"infoStyle\":" + String(st.infoStyle);
+  j += ",\"heartSpeed\":" + String(st.heartSpeed);
   j += ",\"clock24h\":" + String(st.clock24h ? "true" : "false");
   j += ",\"espTime\":\"" + String(tStr) + "\"";
   j += ",\"roomOk\":" + String(rOk ? "true" : "false");
@@ -423,6 +425,7 @@ void saveAllPrefs() {
   prefs.putUChar("mst", st.moodStyle);
   prefs.putUChar("must", st.musicStyle);
   prefs.putUChar("ist", st.infoStyle);
+  prefs.putUChar("hspd", st.heartSpeed);
   prefs.putBool("c24", st.clock24h);
   prefs.putString("wxurl", getWeatherUrlCopy());
   prefs.putUInt("ca", st.colA);
@@ -463,6 +466,7 @@ void loadAllPrefs() {
     st.moodStyle  = prefs.getUChar("mst", 1);
     st.musicStyle = prefs.getUChar("must", 0);
     st.infoStyle  = prefs.getUChar("ist", 0);
+    st.heartSpeed = prefs.getUChar("hspd", 50);
     st.clock24h   = prefs.getBool("c24", false);
     String wx     = prefs.getString("wxurl", "http://home-weather.local/data");
     if (wx.length() > 6) weatherUrl = wx;
@@ -518,7 +522,8 @@ void applyKeyVal(const String &k, const String &vRaw) {
   else if (k == "autoCycle")  { st.autoCycle = (v.toInt() != 0); lastCycleMs = millis(); }
   else if (k == "moodStyle")  { st.moodStyle = (uint8_t)constrain(v.toInt(), 0, 3); st.mode = RUN_MOOD; st.powerOn = true; }
   else if (k == "musicStyle") { st.musicStyle = (uint8_t)constrain(v.toInt(), 0, 5); st.mode = RUN_MUSIC; st.powerOn = true; }
-  else if (k == "infoStyle")  { st.infoStyle = (uint8_t)constrain(v.toInt(), 0, 3); st.mode = RUN_INFO; st.powerOn = true; }
+  else if (k == "infoStyle")  { st.infoStyle = (uint8_t)constrain(v.toInt(), 0, 4); st.mode = RUN_INFO; st.powerOn = true; }
+  else if (k == "heartSpeed") { st.heartSpeed = (uint8_t)constrain(v.toInt(), 10, 100); }
   else if (k == "clock24h")   { st.clock24h = (v.toInt() != 0); }
   else if (k == "epoch") {
     long ep = v.toInt();
@@ -1047,13 +1052,15 @@ void loop() {
           } else if (st.infoStyle == 3) {
             if (((now / 4500UL) & 1) == 0) renderTempFace((int)roomTemp, rOk);
             else renderHumFace((int)roomHum, rOk);
+          } else if (st.infoStyle == 4) {
+            renderRetroPixelHeart(st.heartSpeed);
           } else {
-            // Carousel: Time (6s) -> Temp (4s) -> Humidity (4s) -> Heart (4s)
+            // Carousel: Time (6s) -> Temp (4s) -> Humidity (4s) -> Retro Breathing Heart (4s)
             uint32_t slot = (now / 1000UL) % 18;
             if (slot < 6)       renderClockFace(hh, mm, ss, st.clock24h, hexToCrgb(st.colA));
             else if (slot < 10) renderTempFace((int)roomTemp, rOk);
             else if (slot < 14) renderHumFace((int)roomHum, rOk);
-            else                renderAnimation(ANIM_HEART, st.palId, st.speed);
+            else                renderRetroPixelHeart(st.heartSpeed);
           }
           break;
         }

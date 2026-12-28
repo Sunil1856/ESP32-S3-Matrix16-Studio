@@ -788,6 +788,41 @@ inline void renderDualWeatherFace(int tempC, int humPct, bool ok) {
   drawStr3x5Centered(9, hBuf, CRGB(0, 215, 255));
 }
 
+// Retro Pixel Step Breathing Heart (4 crisp sizes: XS -> S -> M -> L -> M -> S)
+inline void renderRetroPixelHeart(uint8_t heartSpd) {
+  static const uint16_t RETRO_HEART[4][16] PROGMEM = {
+    { 0,0,0,0,0, 0x0660,0x0FF0,0x0FF0,0x07E0,0x03C0,0x0180, 0,0,0,0,0 },             // XS
+    { 0,0,0,0, 0x0E70,0x1FF8,0x1FF8,0x1FF8,0x0FF0,0x07E0,0x03C0,0x0180, 0,0,0,0 },    // S
+    { 0,0, 0x1C38,0x3E7C,0x7FFE,0x7FFE,0x7FFE,0x3FFC,0x1FF8,0x0FF0,0x07E0,0x03C0,0x0180, 0,0,0 }, // M
+    { 0, 0x3C3C,0x7E7E,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0x7FFE,0x3FFC,0x1FF8,0x0FF0,0x07E0,0x03C0,0x0180, 0,0 } // L
+  };
+  static const uint8_t SEQ[8] = { 0, 1, 2, 3, 3, 2, 1, 0 };
+
+  uint8_t spd = constrain(heartSpd, (uint8_t)10, (uint8_t)100);
+  float freq = 0.22f + (spd / 100.0f) * 1.45f; // 10 -> ~2.7s/breath, 100 -> ~0.6s/beat
+  uint32_t periodMs = max((uint32_t)250, (uint32_t)(1000.0f / freq));
+  uint8_t step = (uint8_t)(((millis() % periodMs) * 8UL) / periodMs);
+  uint8_t idx = SEQ[step & 7];
+
+  uint8_t wave = (uint8_t)((idx * 255) / 3);
+  clearFb(CRGB((uint8_t)(4 + (wave * 14) / 255), 0, (uint8_t)(8 + (wave * 8) / 255)));
+
+  uint8_t bri = (uint8_t)(140 + (wave * 115) / 255); // 0.55 .. 1.0
+  CRGB fillCol = CRGB(bri, scale8(18, bri), scale8(52, bri));
+  CRGB glossCol = CRGB(255, scale8(180, bri), scale8(200, bri));
+
+  for (int y = 0; y < MATRIX_H; y++) {
+    uint16_t rowBits = pgm_read_word(&RETRO_HEART[idx][y]);
+    if (rowBits == 0) continue;
+    for (int x = 0; x < MATRIX_W; x++) {
+      if (rowBits & (1U << (15 - x))) {
+        bool gloss = (idx >= 2 && y >= 3 && y <= 5 && x >= 3 && x <= 5);
+        fb[y][x] = gloss ? glossCol : fillCol;
+      }
+    }
+  }
+}
+
 // ===================== MOOD LIGHT RENDERER =====================
 inline void renderMoodLight(uint8_t style, uint32_t hexA, uint32_t hexB) {
   CRGB colA = hexToCrgb(hexA);

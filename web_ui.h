@@ -378,11 +378,18 @@ input[type=color]{width:40px;height:34px;border:1px solid var(--line);border-rad
             <div class="wx-box"><div class="lbl">HUMIDITY</div><div class="big" id="wxHum" style="color:#38bdf8">--%</div></div>
           </div>
 
-          <div class="grid-4" id="infoStyleGrid" style="margin-bottom:12px;">
+          <div class="grid-4" id="infoStyleGrid" style="margin-bottom:8px;">
             <div class="chip active" data-in="0" onclick="setK('infoStyle',0)">Auto<small>Carousel</small></div>
             <div class="chip" data-in="1" onclick="setK('infoStyle',1)">Clock<small>HH:MM</small></div>
             <div class="chip" data-in="2" onclick="setK('infoStyle',2)">Dual<small>T + H</small></div>
             <div class="chip" data-in="3" onclick="setK('infoStyle',3)">Big<small>T / H</small></div>
+          </div>
+          <div class="grp" style="margin-bottom:12px;">
+            <div class="lrow"><span>♥ Heart Breath Speed (Pixel Step)</span><span id="heartSpdLbl">50</span></div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="range" id="heartSpdRange" min="10" max="100" value="50" style="flex:1;">
+              <button class="btn sm pur" id="heartOnlyBtn" onclick="setK('infoStyle',4)">♥ Heart</button>
+            </div>
           </div>
 
           <div class="grid-2 grp">
@@ -391,7 +398,7 @@ input[type=color]{width:40px;height:34px;border:1px solid var(--line);border-rad
           </div>
 
           <div class="grp">
-            <div class="lrow"><span>DHT11 ESP URL</span><span class="hint">Auto-polls every 5s</span></div>
+            <div class="lrow"><span>DHT11 ESP URL</span><span class="hint">Auto-polls every 15s (IP cached)</span></div>
             <div style="display:flex;gap:7px;">
               <input type="text" id="wxUrlIn" maxlength="90" placeholder="http://home-weather.local/data">
               <button class="btn sm" onclick="saveWxUrl()">Apply</button>
@@ -830,6 +837,7 @@ function bindSl(id,key,lbl,fmt){
 }
 bindSl('briRange','brightness','briLbl',v=>`${v} / 255`);
 bindSl('spdRange','speed','spdLbl',v=>v);
+bindSl('heartSpdRange','heartSpeed','heartSpdLbl',v=>`${v} • ${Math.round((0.22+(v/100)*1.45)*60)} BPM`);
 bindSl('maxMaRange','maxPowerMa','maxMaLbl',v=>`${v} mA`);
 $('colAPick').addEventListener('input', e=>{ $('colALbl').textContent=e.target.value.toUpperCase(); setK('colA',e.target.value.replace('#','')); });
 $('colBPick').addEventListener('input', e=>{ $('colBLbl').textContent=e.target.value.toUpperCase(); setK('colB',e.target.value.replace('#','')); });
@@ -885,6 +893,8 @@ function renderState(){
   document.querySelectorAll('#moodStyleGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.ms)===S.moodStyle));
   document.querySelectorAll('#musStyleGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.mu)===S.musicStyle));
   document.querySelectorAll('#infoStyleGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.in)===S.infoStyle));
+  $('heartOnlyBtn').classList.toggle('pri', S.infoStyle===4);
+  $('heartOnlyBtn').classList.toggle('pur', S.infoStyle!==4);
   document.querySelectorAll('#rotGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.r)===S.rotation));
   document.querySelectorAll('#cProfGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.cp)===S.colorProfile));
   document.querySelectorAll('#warmGrid .chip').forEach(c=>c.classList.toggle('active',Number(c.dataset.wm)===S.warmth));
@@ -903,6 +913,8 @@ function renderState(){
   if(!draggingSlider){
     $('briRange').value=S.brightness; $('briLbl').textContent=`${S.brightness} / 255`;
     $('spdRange').value=S.speed; $('spdLbl').textContent=S.speed;
+    const hs = S.heartSpeed || 50;
+    $('heartSpdRange').value=hs; $('heartSpdLbl').textContent=`${hs} • ${Math.round((0.22+(hs/100)*1.45)*60)} BPM`;
     $('maxMaRange').value=S.maxPowerMa; $('maxMaLbl').textContent=`${S.maxPowerMa} mA`;
   }
   $('colAPick').value='#'+S.colA.toLowerCase(); $('colALbl').textContent='#'+S.colA.toUpperCase();
