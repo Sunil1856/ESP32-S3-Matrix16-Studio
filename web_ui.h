@@ -489,7 +489,8 @@ input[type=color]{width:40px;height:34px;border:1px solid var(--line);border-rad
             <div class="lrow"><span>SSID</span><span class="hint" id="curSsidLbl">—</span></div>
             <input type="text" id="wSsidIn" maxlength="32" placeholder="2.4 GHz WiFi SSID">
           </div>
-          <div class="grp"><input type="text" id="wPassIn" maxlength="64" placeholder="Password (blank if open)"></div>
+          <div class="grp"><input type="text" id="wPassIn" maxlength="64" placeholder="Password (blank = keep current)"></div>
+          <div class="hint" style="margin:-4px 0 8px;">Blank chhodne par saved password safe rahega.</div>
           <button class="btn pur" style="width:100%;" onclick="saveWifi()">📶 Save WiFi &amp; Reboot</button>
         </section>
 
@@ -498,7 +499,7 @@ input[type=color]{width:40px;height:34px;border:1px solid var(--line);border-rad
           <input type="file" id="otaFile" accept=".bin">
           <button class="btn grn" style="width:100%;margin-top:8px;" id="otaBtn" onclick="uploadOta()">⬆ Upload OTA Firmware</button>
           <div class="prog"><div id="otaBar"></div></div>
-          <div class="hint" id="otaStatus" style="margin-top:6px;">Also supports ArduinoOTA at <code>matrix.local</code> (port 3232).</div>
+          <div class="hint" id="otaStatus" style="margin-top:6px;">Works on both WiFi &amp; Hotspot (<code>192.168.4.1</code>). ArduinoOTA: <code>matrix.local:3232</code>.</div>
         </section>
 
         <section class="card">
@@ -539,7 +540,7 @@ function connectWS(){
   const host = location.hostname || '192.168.4.1';
   ws = new WebSocket(`ws://${host}:81`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = ()=>{ wsReady=true; $('wsDot').classList.remove('off'); wsSend('state'); };
+  ws.onopen = ()=>{ wsReady=true; $('wsDot').classList.remove('off'); wsSend(document.hidden ? 'vis:0' : 'vis:1'); };
   ws.onclose = ()=>{ wsReady=false; $('wsDot').classList.add('off'); $('wsTxt').textContent='Reconnecting...'; setTimeout(connectWS,1500); };
   ws.onmessage = ev => {
     if(ev.data instanceof ArrayBuffer){
@@ -915,6 +916,13 @@ function renderState(){
     ? `Hotspot "ESP32S3-Matrix16" • http://${S.ip}`
     : `WiFi (${S.wifiSsid}) • http://${S.ip} (http://matrix.local)`;
 }
+
+// Pause live 16x16 mirror when phone screen locks / tab hides so ESP32-S3 never stalls on sleeping sockets
+document.addEventListener('visibilitychange', ()=>{
+  if(wsReady && ws && ws.readyState === 1){
+    ws.send(document.hidden ? 'vis:0' : 'vis:1');
+  }
+});
 
 fetch('/api/state').then(r=>r.json()).then(d=>{ S=d; renderState(); setTab(S.mode); }).catch(()=>{});
 connectWS();

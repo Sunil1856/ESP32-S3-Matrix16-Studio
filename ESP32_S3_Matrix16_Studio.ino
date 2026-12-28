@@ -115,6 +115,7 @@ GameStatus   gStat;
 WebServer        server(80);
 WebSocketsServer ws(81);
 Preferences      prefs;
+bool             wsMirrorOn[WEBSOCKETS_SERVER_CLIENT_MAX] = {false};
 
 struct StudioState {
   uint8_t  mode       = RUN_ANIM;
@@ -137,6 +138,7 @@ struct StudioState {
 StudioState st;
 bool     isApMode       = false;
 bool     otaActive      = false;
+uint32_t otaLastChunkMs = 0;
 bool     timeSynced     = false;
 uint32_t estCurrentMa   = 0;
 uint32_t sleepEndMs     = 0;
@@ -146,6 +148,14 @@ uint32_t lastWsFrameMs  = 0;
 uint32_t lastMusicDecay = 0;
 int      textScrollPx   = 0;
 uint32_t lastTextStepMs = 0;
+uint32_t lastFrameUs    = 0;
+uint32_t bootCount      = 0;
+uint8_t  lastResetCode  = 0;
+bool     blackPushed    = false;
+volatile bool wifiGotIpFlag = false;
+volatile uint32_t wifiDiscMs = 0;
+uint32_t lastWifiRetryMs = 0;
+static volatile uint8_t lastWifiDiscReason = 0;
 
 // ===================== HELPERS =====================
 String urlDecode(const String &src) {
@@ -298,6 +308,10 @@ String buildStateJson(bool savedFlag = false) {
   j += ",\"ip\":\"" + ipStr + "\"";
   j += ",\"rssi\":" + String(rssi);
   j += ",\"uptime\":" + String(millis() / 1000);
+  j += ",\"freeHeap\":" + String(ESP.getFreeHeap());
+  j += ",\"frameUs\":" + String(lastFrameUs);
+  j += ",\"boot\":" + String(bootCount);
+  j += ",\"rst\":" + String(lastResetCode);
   if (savedFlag) j += ",\"saved\":true";
   j += "}";
   return j;
@@ -323,17 +337,40 @@ int extractJsonInt(const String &body, const char *key, bool &found) {
 
 void weatherTask(void *param) {
   (void)param;
+  IPAddress cachedWxIp;
+  String cachedWxHost;
+  bool hasCachedIp = false;
   vTaskDelay(pdMS_TO_TICKS(2500));
   for (;;) {
     if (!otaActive && !isApMode && WiFi.status() == WL_CONNECTED) {
       String url = getWeatherUrlCopy();
-      if (url.startsWith("http://") || url.startsWith("https://")) {
+      if (url.startsWith("http://")) {
+        String rest = url.substring(7);
+        int slash = rest.indexOf('/');
+        String host = (slash > 0) ? rest.substring(0, slash) : rest;
+        String path = (slash > 0) ? rest.substring(slash) : "/data";
+        String targetUrl = url;
+        if (host.endsWith(".local")) {
+          if (!hasCachedIp || cachedWxHost != host) {
+            String mdnsName = host.substring(0, host.length() - 6);
+            IPAddress res = MDNS.queryHost(mdnsName.c_str(), 1500);
+            if (res != IPAddress(0, 0, 0, 0)) {
+              cachedWxIp = res;
+              cachedWxHost = host;
+              hasCachedIp = true;
+            }
+          }
+          if (hasCachedIp && cachedWxHost == host) {
+            targetUrl = "http://" + cachedWxIp.toString() + path;
+          }
+        }
         HTTPClient http;
         http.setConnectTimeout(1500);
         http.setTimeout(1500);
-        if (http.begin(url)) {
-          int code = http.GET();
-          if (code == 200) {
+        bool okFetch = false;
+        if (http.begin(targetUrl)) {
+          if (http.GET() == 200) {
+            okFetch = true;
             String body = http.getString();
             if (body.indexOf("\"ok\":true") >= 0) {
               bool fT = false, fH = false;
@@ -349,9 +386,26 @@ void weatherTask(void *param) {
           }
           http.end();
         }
+        if (!okFetch) hasCachedIp = false; // Force fresh mDNS lookup next cycle if IP changed
+      } else if (url.startsWith("https://")) {
+        HTTPClient http;
+        http.setConnectTimeout(1500);
+        http.setTimeout(1500);
+        if (http.begin(url)) {
+          if (http.GET() == 200) {
+            String body = http.getString();
+            if (body.indexOf("\"ok\":true") >= 0) {
+              bool fT = false, fH = false;
+              int t = extractJsonInt(body, "temp", fT);
+              int h = extractJsonInt(body, "humidity", fH);
+              if (fT && fH) { roomTemp = t; roomHum = h; roomOk = true; roomRxMs = millis(); }
+            }
+          }
+          http.end();
+        }
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    vTaskDelay(pdMS_TO_TICKS(15000)); // Cached IP + 15s poll prevents mDNS stall & Core-0 jitter
   }
 }
 
@@ -391,7 +445,12 @@ void loadAllPrefs() {
   prefs.begin("mat16", true);
   cfgWifiSsid = prefs.getString("wssid", DEFAULT_WIFI_SSID);
   cfgWifiPass = prefs.getString("wpass", DEFAULT_WIFI_PASS);
-  if (cfgWifiSsid.length() == 0) cfgWifiSsid = DEFAULT_WIFI_SSID;
+  if (cfgWifiSsid.length() == 0) {
+    cfgWifiSsid = DEFAULT_WIFI_SSID;
+    cfgWifiPass = DEFAULT_WIFI_PASS;
+  } else if (cfgWifiSsid == DEFAULT_WIFI_SSID && cfgWifiPass.length() == 0) {
+    cfgWifiPass = DEFAULT_WIFI_PASS;
+  }
   if (prefs.getBool("ok", false)) {
     st.mode       = prefs.getUChar("mode", RUN_ANIM);
     st.brightness = prefs.getUChar("bri", 65);
@@ -528,8 +587,13 @@ GameBtn parseBtnCode(const String &c) {
 // ===================== WEBSOCKET EVENTS (PORT 81) =====================
 void onWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t length) {
   if (type == WStype_CONNECTED) {
+    if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsMirrorOn[num] = true;
     String j = buildStateJson();
     ws.sendTXT(num, j);
+    return;
+  }
+  if (type == WStype_DISCONNECTED) {
+    if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsMirrorOn[num] = false;
     return;
   }
   // Ultra-fast 17-byte binary FFT Music packet: [0x4D 'M', b0..b15]
@@ -597,6 +661,16 @@ void onWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t length) {
     return;
   }
   if (msg == "state") {
+    String j = buildStateJson();
+    ws.sendTXT(num, j);
+    return;
+  }
+  if (msg == "vis:0") {
+    if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsMirrorOn[num] = false;
+    return;
+  }
+  if (msg == "vis:1") {
+    if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsMirrorOn[num] = true;
     String j = buildStateJson();
     ws.sendTXT(num, j);
     return;
@@ -691,9 +765,18 @@ void handleWifiSave() {
     server.send(400, "application/json", "{\"error\":\"missing ssid\"}");
     return;
   }
+  String newSsid = urlDecode(server.arg("ssid"));
+  newSsid.trim();
+  String newPass = server.hasArg("pass") ? urlDecode(server.arg("pass")) : "";
+  bool isOpen = (server.hasArg("open") && server.arg("open") == "1");
+  if (!isOpen && newPass.length() == 0 && newSsid == cfgWifiSsid && cfgWifiPass.length() > 0) {
+    newPass = cfgWifiPass;
+  } else if (!isOpen && newPass.length() == 0 && newSsid == DEFAULT_WIFI_SSID) {
+    newPass = DEFAULT_WIFI_PASS;
+  }
   prefs.begin("mat16", false);
-  prefs.putString("wssid", urlDecode(server.arg("ssid")));
-  prefs.putString("wpass", server.hasArg("pass") ? urlDecode(server.arg("pass")) : "");
+  prefs.putString("wssid", newSsid);
+  prefs.putString("wpass", newPass);
   prefs.end();
   server.send(200, "application/json", "{\"ok\":true,\"restarting\":true}");
   delay(400);
@@ -704,17 +787,28 @@ void handleWifiSave() {
 void connectWiFi() {
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false); // Prevent background channel-hopping during initial probe
+  WiFi.onEvent([](WiFiEvent_t ev, WiFiEventInfo_t info) {
+    if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      lastWifiDiscReason = info.wifi_sta_disconnected.reason;
+      if (wifiDiscMs == 0) wifiDiscMs = millis();
+    } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      wifiDiscMs = 0;
+      wifiGotIpFlag = true;
+    }
+  });
   WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, false);
+  delay(60);
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);
+  lastWifiDiscReason = 0;
   WiFi.begin(cfgWifiSsid.c_str(), cfgWifiPass.c_str());
 
-  Serial.print("Connecting WiFi: ");
-  Serial.println(cfgWifiSsid);
+  Serial.printf("Connecting WiFi: %s (passLen=%u)\n", cfgWifiSsid.c_str(), (unsigned)cfgWifiPass.length());
 
   int tries = 0;
   bool blink = false;
-  while (WiFi.status() != WL_CONNECTED && tries < 16) { // 8 seconds max
+  while (WiFi.status() != WL_CONNECTED && tries < 24) { // 12 seconds max
     delay(500);
     Serial.print(".");
     clearFb(CRGB::Black);
@@ -763,7 +857,13 @@ void connectWiFi() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== ESP32-S3 16x16 Matrix Studio v2 ===");
+  lastResetCode = (uint8_t)esp_reset_reason();
+  prefs.begin("mat16", false);
+  bootCount = prefs.getUInt("bcnt", 0) + 1;
+  prefs.putUInt("bcnt", bootCount);
+  prefs.end();
+  Serial.printf("\n=== ESP32-S3 16x16 Matrix Studio v2 === (boot=%u, rst=%u)\n",
+                (unsigned)bootCount, (unsigned)lastResetCode);
 
   wxUrlMux = xSemaphoreCreateMutex();
   initGammaLuts();
@@ -803,13 +903,19 @@ void setup() {
       HTTPUpload &up = server.upload();
       if (up.status == UPLOAD_FILE_START) {
         otaActive = true;
+        otaLastChunkMs = millis();
         Serial.printf("Web OTA Start: %s\n", up.filename.c_str());
-        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) { Update.printError(Serial); otaActive = false; }
       } else if (up.status == UPLOAD_FILE_WRITE) {
+        otaLastChunkMs = millis();
         if (Update.write(up.buf, up.currentSize) != up.currentSize) Update.printError(Serial);
       } else if (up.status == UPLOAD_FILE_END) {
         if (Update.end(true)) Serial.printf("Web OTA Success: %u bytes\n", up.totalSize);
-        else Update.printError(Serial);
+        else { Update.printError(Serial); otaActive = false; }
+      } else if (up.status == UPLOAD_FILE_ABORTED) {
+        Update.abort();
+        otaActive = false;
+        Serial.println("Web OTA Aborted!");
       }
     }
   );
@@ -822,9 +928,10 @@ void setup() {
 
   ws.begin();
   ws.onEvent(onWsEvent);
+  ws.enableHeartbeat(10000, 3000, 2); // Drop sleeping/dead phone sockets so Core 1 never wedges!
 
-  // Start non-blocking DHT11 room weather poller pinned to Core 0
-  xTaskCreatePinnedToCore(weatherTask, "wx_poll", 6144, nullptr, 1, nullptr, 0);
+  // Start non-blocking DHT11 room weather poller pinned to Core 0 (8KB stack)
+  xTaskCreatePinnedToCore(weatherTask, "wx_poll", 8192, nullptr, 1, nullptr, 0);
 
   Serial.println("HTTP (80), WebSocket (81), ArduinoOTA (3232), Web OTA (/update) Ready!");
   lastCycleMs = millis();
@@ -834,6 +941,10 @@ void loop() {
   ArduinoOTA.handle();
   if (otaActive) {
     server.handleClient();
+    if (millis() - otaLastChunkMs > 15000UL) {
+      Update.abort();
+      otaActive = false;
+    }
     return;
   }
 
@@ -841,6 +952,25 @@ void loop() {
   ws.loop();
 
   uint32_t now = millis();
+
+  // Non-blocking WiFi Auto-Reconnect Watchdog (recovers automatically when Android hotspot rotates BSSID/channel!)
+  if (wifiGotIpFlag) {
+    wifiGotIpFlag = false;
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    configTime(TZ_OFFSET_SEC, 0, "pool.ntp.org", "time.nist.gov");
+    Serial.print("WiFi Reconnected! IP: http://");
+    Serial.println(WiFi.localIP());
+  }
+  if (!isApMode && !otaActive && WiFi.status() != WL_CONNECTED) {
+    if (wifiDiscMs == 0) wifiDiscMs = now;
+    if ((now - wifiDiscMs >= 10000UL) && (now - lastWifiRetryMs >= 15000UL)) {
+      lastWifiRetryMs = now;
+      Serial.printf("WiFi Watchdog: retrying full scan for %s (lastReason=%u)\n",
+                    cfgWifiSsid.c_str(), (unsigned)lastWifiDiscReason);
+      WiFi.disconnect(false, false);
+      WiFi.begin(cfgWifiSsid.c_str(), cfgWifiPass.c_str());
+    }
+  }
 
   // Smooth Music Decay & Peak-Hold Dropoff
   if (now - lastMusicDecay >= 24) {
@@ -871,15 +1001,23 @@ void loop() {
     broadcastState();
   }
 
-  // Render at ~50 FPS (every 20ms) — non-blocking RMT5 + DMA
+  // Render at ~50 FPS (every 20ms) — non-blocking RMT5 + LUTs
   if (now - lastRenderMs >= 20) {
+    uint32_t t0Us = micros();
     lastRenderMs = now;
+    bool needShow = true;
 
     if (!st.powerOn) {
-      clearFb(CRGB::Black);
-      FastLED.setBrightness(0);
       estCurrentMa = 0;
+      if (!blackPushed) {
+        clearFb(CRGB::Black);
+        FastLED.setBrightness(0);
+        blackPushed = true;
+      } else {
+        needShow = false;
+      }
     } else {
+      blackPushed = false;
       switch (st.mode) {
         case RUN_GAME:
           stepAndRenderGame();
@@ -952,21 +1090,34 @@ void loop() {
       estCurrentMa = (uint32_t)min((float)st.maxPowerMa, ma + 0.5f);
     }
 
-    syncFbToLeds();
-    FastLED.show();
+    if (needShow) {
+      syncFbToLeds();
+      FastLED.show();
+    }
+    lastFrameUs = micros() - t0Us;
 
-    // Stream live 16x16 mirror (~15 FPS) only when a browser is connected
-    if (ws.connectedClients(false) > 0 && (now - lastWsFrameMs >= 65)) {
-      lastWsFrameMs = now;
-      size_t p = 0;
-      for (int y = 0; y < MATRIX_H; y++) {
-        for (int x = 0; x < MATRIX_W; x++) {
-          wsRgbFrame[p++] = fb[y][x].r;
-          wsRgbFrame[p++] = fb[y][x].g;
-          wsRgbFrame[p++] = fb[y][x].b;
+    // Stream live 16x16 mirror (~10 FPS) ONLY to awake, active browser clients
+    if (now - lastWsFrameMs >= 100) {
+      bool anyAwake = false;
+      for (uint8_t c = 0; c < WEBSOCKETS_SERVER_CLIENT_MAX; c++) {
+        if (wsMirrorOn[c] && ws.clientIsConnected(c)) { anyAwake = true; break; }
+      }
+      if (anyAwake) {
+        lastWsFrameMs = now;
+        size_t p = 0;
+        for (int y = 0; y < MATRIX_H; y++) {
+          for (int x = 0; x < MATRIX_W; x++) {
+            wsRgbFrame[p++] = fb[y][x].r;
+            wsRgbFrame[p++] = fb[y][x].g;
+            wsRgbFrame[p++] = fb[y][x].b;
+          }
+        }
+        for (uint8_t c = 0; c < WEBSOCKETS_SERVER_CLIENT_MAX; c++) {
+          if (wsMirrorOn[c] && ws.clientIsConnected(c)) {
+            ws.sendBIN(c, wsRgbFrame, sizeof(wsRgbFrame));
+          }
         }
       }
-      ws.broadcastBIN(wsRgbFrame, sizeof(wsRgbFrame));
     }
   }
 }

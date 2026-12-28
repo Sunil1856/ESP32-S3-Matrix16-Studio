@@ -283,8 +283,34 @@ inline void drawStr3x5Centered(int y0, const char *s, CRGB col) {
 
 // ===================== HUMAN-EYE PERCEPTUAL GAMMA LUTs =====================
 // Precomputed once in RAM for zero-cost per-pixel lookup in syncFbToLeds()
+// Precomputed lookup tables for butter-smooth Classic ESP32 rendering (zero per-pixel hypotf/switch)
 static uint8_t gammaLut[3][256]; // [0]=g2.2 Natural, [1]=g2.0 Vivid, [2]=g2.6 Night
 static bool    gammaReady = false;
+static uint8_t physMap[MATRIX_H][MATRIX_W];
+static uint8_t physMapKey = 0xFF;
+static float   distCenter[MATRIX_H][MATRIX_W];
+static bool    distReady = false;
+
+inline void initDistLut() {
+  for (int y = 0; y < MATRIX_H; y++) {
+    for (int x = 0; x < MATRIX_W; x++) {
+      distCenter[y][x] = hypotf(x - 7.5f, y - 7.5f);
+    }
+  }
+  distReady = true;
+}
+
+inline void ensurePhysMap() {
+  uint8_t key = (uint8_t)((matCfg.rotation & 3) | (matCfg.flipX ? 4 : 0) |
+                          (matCfg.flipY ? 8 : 0) | (matCfg.serpentine ? 16 : 0));
+  if (key == physMapKey) return;
+  physMapKey = key;
+  for (int y = 0; y < MATRIX_H; y++) {
+    for (int x = 0; x < MATRIX_W; x++) {
+      physMap[y][x] = (uint8_t)xyToPhysical(x, y);
+    }
+  }
+}
 
 inline void initGammaLuts() {
   const float gammas[3] = { 2.2f, 2.0f, 2.6f };
@@ -299,6 +325,8 @@ inline void initGammaLuts() {
     }
   }
   gammaReady = true;
+  if (!distReady) initDistLut();
+  ensurePhysMap();
 }
 
 inline CRGB applyEyeCalibration(CRGB c) {
@@ -326,12 +354,20 @@ inline CRGB applyEyeCalibration(CRGB c) {
   return CRGB(r, g, b);
 }
 
-// Copy logical fb[16][16] into physical leds[256] with human-eye gamma & warmth calibration
+// Copy logical fb[16][16] into physical leds[256] using cached physMap + gamma LUTs
 // (fb stays linear/sRGB for the browser mirror canvas so colors stay accurate on both!)
 inline void syncFbToLeds() {
+  ensurePhysMap();
+  if (!gammaReady) initGammaLuts();
+  const uint8_t *lut = (matCfg.colorProfile < 3) ? gammaLut[matCfg.colorProfile] : nullptr;
+  const uint8_t wG = (matCfg.warmth == 1) ? 226 : (matCfg.warmth == 2 ? 192 : 255);
+  const uint8_t wB = (matCfg.warmth == 1) ? 185 : (matCfg.warmth == 2 ? 128 : 255);
   for (int y = 0; y < MATRIX_H; y++) {
     for (int x = 0; x < MATRIX_W; x++) {
-      leds[xyToPhysical(x, y)] = applyEyeCalibration(fb[y][x]);
+      CRGB c = fb[y][x];
+      if (lut) { c.r = lut[c.r]; c.g = lut[c.g]; c.b = lut[c.b]; }
+      if (wG != 255) { c.g = scale8(c.g, wG); c.b = scale8(c.b, wB); }
+      leds[physMap[y][x]] = c;
     }
   }
 }

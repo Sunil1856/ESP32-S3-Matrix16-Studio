@@ -474,51 +474,48 @@ inline void renderAnimation(uint8_t animId, uint8_t palId, uint8_t speed) {
     case ANIM_DROP_ZEN: {
       // Calm auto-pulsing circular water drop ripple (4D Sunset Gold / 4A Ocean Zen)
       bool gold = (animId == ANIM_DROP_GOLD);
-      uint32_t period = (uint32_t)map(constrain(speed, 10, 100), 10, 100, 3600, 1400);
+      uint32_t period = (uint32_t)map(constrain(speed, 10, 100), 10, 100, 3200, 650);
       uint32_t cyc = now % period;
       clearFb(gold ? CRGB(10, 3, 18) : CRGB(2, 6, 20));
 
       // Soft breathing center core
+      if (!distReady) initDistLut();
       uint32_t coreWin = period / 9;
       if (cyc < coreWin) {
         float gl = sinf((cyc / (float)coreWin) * 3.14159f);
+        CRGB c = gold
+          ? CRGB((uint8_t)(gl * 255), (uint8_t)(gl * 185), (uint8_t)(gl * 75))
+          : CRGB((uint8_t)(gl * 170), (uint8_t)(gl * 235), 255);
         for (int y = 6; y <= 9; y++) {
           for (int x = 6; x <= 9; x++) {
-            if (hypotf(x - 7.5f, y - 7.5f) < 1.6f) {
-              CRGB c = gold
-                ? CRGB((uint8_t)(gl * 255), (uint8_t)(gl * 185), (uint8_t)(gl * 75))
-                : CRGB((uint8_t)(gl * 170), (uint8_t)(gl * 235), 255);
-              padd(x, y, c);
-            }
+            if (distCenter[y][x] < 1.6f) padd(x, y, c);
           }
         }
       }
-      // Two trailing expanding circular ripple rings
+      // Two trailing expanding circular ripple rings (LUT dist + hoisted ring color!)
       float ringLife = period * 0.78f;
       for (int k = 0; k < 2; k++) {
         float age = (float)cyc - (k * period * 0.19f);
         if (age < 0.0f || age > ringLife) continue;
         float p = age / ringLife;
         float rr = 0.4f + p * 10.6f;
-        float a = powf(1.0f - p, 1.2f);
+        float a = (1.0f - p) * (1.0f - p * 0.2f);
+        uint8_t rC, gC, bC;
+        if (gold) {
+          rC = (uint8_t)constrain((int)(a * 255.0f * (1.0f - p * 0.28f)), 0, 255);
+          gC = (uint8_t)constrain((int)(a * 210.0f * max(0.0f, 1.0f - p * 1.45f)), 0, 255);
+          bC = (uint8_t)constrain((int)(a * (40.0f + 215.0f * p)), 0, 255);
+        } else {
+          rC = (uint8_t)constrain((int)(a * 100.0f * (1.0f - p * 0.35f)), 0, 255);
+          gC = (uint8_t)constrain((int)(a * 225.0f), 0, 255);
+          bC = (uint8_t)constrain((int)(a * 255.0f), 0, 255);
+        }
         for (int y = 0; y < MATRIX_H; y++) {
           for (int x = 0; x < MATRIX_W; x++) {
-            float d = hypotf(x - 7.5f, y - 7.5f);
-            float band = 1.0f - fabsf(d - rr) / 0.98f;
-            if (band <= 0.0f) continue;
-            float v = band * a;
-            if (gold) {
-              float r = 255.0f * (1.0f - p * 0.28f);
-              float g = 210.0f * max(0.0f, 1.0f - p * 1.45f);
-              float b = 40.0f + 215.0f * p;
-              padd(x, y, CRGB((uint8_t)constrain((int)(v * r), 0, 255),
-                              (uint8_t)constrain((int)(v * g), 0, 255),
-                              (uint8_t)constrain((int)(v * b), 0, 255)));
-            } else {
-              padd(x, y, CRGB((uint8_t)constrain((int)(v * 100.0f * (1.0f - p * 0.35f)), 0, 255),
-                              (uint8_t)constrain((int)(v * 225.0f), 0, 255),
-                              (uint8_t)constrain((int)(v * 255.0f), 0, 255)));
-            }
+            float diff = fabsf(distCenter[y][x] - rr);
+            if (diff >= 0.98f) continue;
+            uint8_t w = (uint8_t)((1.0f - diff * 1.0204f) * 255.0f);
+            padd(x, y, CRGB(scale8(rC, w), scale8(gC, w), scale8(bC, w)));
           }
         }
       }
@@ -568,15 +565,17 @@ inline void renderMusicViz(uint8_t style, const uint8_t bins[16], const uint8_t 
       break;
     }
 
-    case 2: { // Bass Beat Radial Pulse
+    case 2: { // Bass Beat Radial Pulse (precomputed distCenter LUT)
+      if (!distReady) initDistLut();
       clearFb(CRGB(3, 2, 10));
       float rMax = 1.2f + (bass / 255.0f) * 9.5f;
+      float invR = 1.0f / max(1.0f, rMax);
       uint8_t hueBase = (uint8_t)((millis() / 22) & 0xFF);
       for (int y = 0; y < 16; y++) {
         for (int x = 0; x < 16; x++) {
-          float d = hypotf(x - 7.5f, y - 7.5f);
+          float d = distCenter[y][x];
           if (d <= rMax) {
-            uint8_t val = (uint8_t)constrain((int)(255 - (d / max(1.0f, rMax)) * 120), 40, 255);
+            uint8_t val = (uint8_t)constrain((int)(255 - (d * invR) * 120), 40, 255);
             fb[y][x] = CHSV(hueBase + (uint8_t)(d * 20), 240, val);
           } else if (d <= rMax + 1.1f) {
             fb[y][x] = CRGB(255, 255, 255);
@@ -643,7 +642,8 @@ inline void renderMusicViz(uint8_t style, const uint8_t bins[16], const uint8_t 
         }
       }
 
-      // Draw active expanding circular ripples
+      // Draw active expanding circular ripples (LUT dist + hoisted ring color!)
+      if (!distReady) initDistLut();
       const float maxAge = 1250.0f;
       for (int i = 0; i < 7; i++) {
         if (!vr[i].used) continue;
@@ -651,25 +651,23 @@ inline void renderMusicViz(uint8_t style, const uint8_t bins[16], const uint8_t 
         if (age >= maxAge) { vr[i].used = false; continue; }
         float p = age / maxAge;
         float rr = 0.4f + p * 10.6f;
-        float a = powf(1.0f - p, 1.18f) * (0.45f + 0.55f * vr[i].pow);
+        float a = (1.0f - p) * (1.0f - p * 0.18f) * (0.45f + 0.55f * vr[i].pow);
+        uint8_t rC, gC, bC;
+        if (gold) {
+          rC = (uint8_t)constrain((int)(a * 255.0f * (1.0f - p * 0.28f)), 0, 255);
+          gC = (uint8_t)constrain((int)(a * 210.0f * max(0.0f, 1.0f - p * 1.45f)), 0, 255);
+          bC = (uint8_t)constrain((int)(a * (40.0f + 215.0f * p)), 0, 255);
+        } else {
+          rC = (uint8_t)constrain((int)(a * 95.0f * (1.0f - p * 0.4f)), 0, 255);
+          gC = (uint8_t)constrain((int)(a * 225.0f), 0, 255);
+          bC = (uint8_t)constrain((int)(a * 255.0f), 0, 255);
+        }
         for (int y = 0; y < MATRIX_H; y++) {
           for (int x = 0; x < MATRIX_W; x++) {
-            float d = hypotf(x - 7.5f, y - 7.5f);
-            float band = 1.0f - fabsf(d - rr) / 0.95f;
-            if (band <= 0.0f) continue;
-            float v = band * a;
-            if (gold) {
-              float r = 255.0f * (1.0f - p * 0.28f);
-              float g = 210.0f * max(0.0f, 1.0f - p * 1.45f);
-              float b = 40.0f + 215.0f * p;
-              padd(x, y, CRGB((uint8_t)constrain((int)(v * r), 0, 255),
-                              (uint8_t)constrain((int)(v * g), 0, 255),
-                              (uint8_t)constrain((int)(v * b), 0, 255)));
-            } else {
-              padd(x, y, CRGB((uint8_t)constrain((int)(v * 95.0f * (1.0f - p * 0.4f)), 0, 255),
-                              (uint8_t)constrain((int)(v * 225.0f), 0, 255),
-                              (uint8_t)constrain((int)(v * 255.0f), 0, 255)));
-            }
+            float diff = fabsf(distCenter[y][x] - rr);
+            if (diff >= 0.95f) continue;
+            uint8_t w = (uint8_t)((1.0f - diff * 1.0526f) * 255.0f);
+            padd(x, y, CRGB(scale8(rC, w), scale8(gC, w), scale8(bC, w)));
           }
         }
       }
@@ -803,10 +801,10 @@ inline void renderMoodLight(uint8_t style, uint32_t hexA, uint32_t hexB) {
       for (int x = 0; x < MATRIX_W; x++) fb[y][x] = c;
     }
   } else if (style == 2) {
+    if (!distReady) initDistLut();
     for (int y = 0; y < MATRIX_H; y++) {
       for (int x = 0; x < MATRIX_W; x++) {
-        float d = hypotf(x - 7.5f, y - 7.5f) / 10.6f;
-        uint8_t amt = (uint8_t)constrain((int)(d * 255.0f), 0, 255);
+        uint8_t amt = (uint8_t)constrain((int)(distCenter[y][x] * 24.05f), 0, 255);
         fb[y][x] = blend(colA, colB, amt);
       }
     }
